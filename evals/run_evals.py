@@ -1,7 +1,4 @@
-"""Run the ticket eval set against the real models (Gemini + Groq).
-Usage: python evals/run_evals.py [--sleep 2]
-Tip: free tiers are rate limited; --sleep spaces out tickets.
-"""
+"""Offline ticket evaluation; always uses disposable storage, never real model credits."""
 import argparse
 import json
 import sys
@@ -13,14 +10,14 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from support_agent import tools  # noqa: E402
-from support_agent.config import get_fast_llm, get_main_llm  # noqa: E402
+from support_agent.database import configure_database, current_database_url, get_engine  # noqa: E402
 from support_agent.database import checkpointer_context, run_migrations  # noqa: E402
 from support_agent.graph import build_graph  # noqa: E402
 from support_agent.main import run_ticket  # noqa: E402
 from support_agent.seed import seed_orders  # noqa: E402
 
 
-def run(fast, main, sleep=0.0):
+def _run(fast, main, sleep=0.0):
     tickets = json.loads((ROOT / "evals" / "tickets.json").read_text())
     run_migrations()
     seed_orders()
@@ -32,6 +29,8 @@ def run(fast, main, sleep=0.0):
             for oid, amt in t.get("preset_refunded", {}).items():
                 tools.issue_refund(
                     order_id=oid,
+                    customer_email=tools.get_order(oid)["customer_email"],
+                    approved=True,
                     amount=amt,
                     ticket_id=f"eval-setup-{t['id']}-{oid}",
                 )
@@ -54,7 +53,25 @@ def run(fast, main, sleep=0.0):
     return passed, len(tickets)
 
 
-if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--sleep", type=float, default=2.0)
-    run(get_fast_llm(), get_main_llm(), ap.parse_args().sleep)
+def run(fast, main, sleep=0.0):
+    """Always allocate disposable SQLite storage; never reset caller/live data."""
+    import tempfile
+    previous = current_database_url()
+    with tempfile.TemporaryDirectory(prefix='northstar-evals-') as directory:
+        configure_database(f'sqlite:///{Path(directory) / "eval.sqlite"}')
+        try:
+            return _run(fast, main, sleep)
+        finally:
+            get_engine().dispose()
+            configure_database(previous)
+
+
+if __name__ == '__main__':
+    sys.path.insert(0, str(ROOT / 'tests'))
+    from fake_llm import FakeLLM
+    ap = argparse.ArgumentParser(description='Offline evaluation using FakeLLM and disposable SQLite only.')
+    ap.add_argument('--fake', action='store_true', help='Explicit offline mode (also the default).')
+    ap.add_argument('--sleep', type=float, default=0)
+    args = ap.parse_args()
+    passed, total = run(FakeLLM(), FakeLLM(), args.sleep)
+    raise SystemExit(0 if passed == total else 1)

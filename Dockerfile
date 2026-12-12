@@ -5,7 +5,8 @@ ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PIP_NO_CACHE_DIR=1
 WORKDIR /build
 COPY requirements.txt ./requirements.txt
-RUN python -m pip install --prefix=/install -r requirements.txt
+COPY requirements.lock ./requirements.lock
+RUN python -m pip install --prefix=/install -r requirements.txt -c requirements.lock
 
 FROM python:3.12-slim AS runtime
 
@@ -24,6 +25,8 @@ RUN groupadd --gid 10001 support-agent \
 WORKDIR /app
 COPY --from=builder /install /usr/local
 COPY --chown=support-agent:support-agent src ./src
+COPY --chown=support-agent:support-agent alembic.ini ./alembic.ini
+COPY --chown=support-agent:support-agent alembic ./alembic
 
 USER 10001:10001
 EXPOSE 8000

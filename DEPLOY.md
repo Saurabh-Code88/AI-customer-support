@@ -2,6 +2,67 @@
 
 This repository builds one FastAPI image with its dashboard served by the app. The container listens on `0.0.0.0:$PORT` (`8000` by default). On startup, the app applies Alembic migrations and inserts any missing demo orders. `/health` checks that the process is serving requests; `/ready` returns success only when the database responds.
 
+## Audit deployment profile (2026-12-12)
+
+Review the [portfolio limitations](./README.md#portfolio-deployment) before public exposure. This is a
+shared synthetic-data demo, not a production customer authentication system.
+Production disables public role selection unless `PUBLIC_DEMO_AUTH=true` is explicitly
+set. That opt-in lets every visitor impersonate any demo customer or agent, see
+shared data and approve refunds. It must never be used with real customer data.
+Production reset is always disabled; development reset cooldown is global.
+Customer sessions are isolated by signed email identity, **not by browser/visitor**:
+two sessions choosing the same demo email share tickets and orders.
+
+The [Render blueprint](./render.yaml) now requests a Free web instance only, disables
+automatic deployment, and creates no database. Supply an **already selected** durable
+PostgreSQL URL and both model secrets manually; nothing is provisioned by this audit.
+Set the exact `FRONTEND_ORIGIN`, a random 32+ character `AUTH_JWT_SECRET`,
+`APP_ENV=production`, `WEB_CONCURRENCY=1`, and keep exactly one app instance.
+The template's public auth default is intentionally disabled; without a separately
+implemented trusted identity integration it will serve the UI but not mint sessions.
+For a synthetic public demo, consciously opt in to the shared demo access above.
+
+Render's [Free service limitations](https://render.com/docs/free) include idle sleep,
+ephemeral files and expiring free Postgres. Free compute is a demo option, not a
+durability guarantee. Review bandwidth/build overages and provider billing limits.
+Use existing infrastructure or explicitly approve a database plan separately. Do not
+attach a paid disk or create a paid database by accepting an unreviewed default.
+
+The blueprint caps model calls at 100/day globally (UTC fixed windows); each retry
+and fallback consumes a slot. Each response is capped at 1024 output tokens.
+This is not a dollar budget or a provider RPM/TPM limiter. Configure provider-side
+quotas and spend limits; verify access to the configured models before public use.
+Provider 429/timeouts use bounded retries/fallback and then human escalation.
+Only trust forwarded IP headers when direct access to the service is prevented.
+Keep one worker/replica: approval locks are process-local. Back up PostgreSQL before
+upgrades; startup runs Alembic and checkpoint migrations, with no automatic rollback.
+
+### Reproduce the local PostgreSQL audit
+
+These commands create only local containers in a separate Compose project. Ensure
+port 8000 is available. Use the template env file so local secrets are not required.
+
+```sh
+docker compose --env-file .env.example -p support-readiness-audit up --build -d --wait
+docker compose --env-file .env.example -p support-readiness-audit exec -T db createdb -U support_agent support_agent_test
+docker compose --env-file .env.example -p support-readiness-audit -f docker-compose.yml -f docker-compose.audit.yml run --build --rm test
+docker compose --env-file .env.example -p support-readiness-audit down
+```
+
+Create the test database only once; it must end in `_test`. Tests use a unique schema
+per case and remove only that schema. The audit override assumes the template's
+local PostgreSQL credentials, not custom production credentials. The test container
+installs pinned development dependencies; the production image does not contain them.
+`requirements.lock` constrains the tested Linux/Python 3.12 runtime dependency closure.
+Rebuild and rerun this audit when updating pins. The lock has no wheel hashes and
+base-image tags remain mutable; it is not a supply-chain attestation.
+
+For a later authorized deployment: review this branch, set the variables above,
+select database/backup arrangements, build the image, and deploy one instance
+manually. Confirm `/health`, `/ready`, database revision `0002_usage_counters`,
+ticket resolution and pending-approval recovery after restart. No deployment,
+registry push, Git push or merge has been performed here.
+
 ## Environment variables
 
 Set these in your container host's environment or secret manager:

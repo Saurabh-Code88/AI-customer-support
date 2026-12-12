@@ -10,3 +10,33 @@ audit.jsonl
 *.db-wal
 *.db-shm
 *.egg-info/
+
+.env.backup
+.env.recovered
+# Local credentials (keep the public template)
+.env.*
+!.env.example
+*.pem
+*.key
+*credentials*.json
+*service-account*.json
+# Private local audit evidence and generated artifacts
+audit/
+DEPLOYMENT_AUDIT.md
+*.log
+*.jsonl
+*.dump
+*.sql
+*.bak
+*.backup
+*.sqlite*
+*.db-*
+.ruff_cache/
+.coverage
+htmlcov/
+coverage.xml
+build/
+dist/
+node_modules/
+playwright-report/
+test-results/

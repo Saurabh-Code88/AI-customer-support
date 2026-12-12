@@ -27,12 +27,14 @@ class State(TypedDict, total=False):
     message: str
     customer_email: str
     intent: str
+    intent_hint: str | None
     order_id: Optional[str]
     order: Optional[dict]
     policies: list
     decision: dict
     policy_result: dict
     approval: str
+    approved_decision: dict
     tool_result: dict
     reply: str
     resolution: str  # resolved | needs_info | escalated
@@ -118,6 +120,11 @@ def build_graph(fast, main, checkpointer=None, *, fast_fallback=None, main_fallb
     fallback_decider = main_fallback.with_structured_output(Decision) if main_fallback else None
 
     def classify(s: State):
+        if s.get('intent_hint') in {'refund', 'order_status', 'address_change'}:
+            match = re.search(r'\bA\d{4}\b', s['message'])
+            order_id = match.group() if match else None
+            return {'intent': s['intent_hint'], 'order_id': order_id, 'loops': 0,
+                    'audit': [f"classify: intent={s['intent_hint']} order_id={order_id}"]}
         try:
             c = _invoke_with_fallback(
                 classifier, fallback_classifier,
@@ -140,7 +147,7 @@ def build_graph(fast, main, checkpointer=None, *, fast_fallback=None, main_fallb
         }
 
     def retrieve_context(s: State):
-        order = T.get_order(s["order_id"]) if s.get("order_id") else None
+        order = T.get_customer_order(s["order_id"], s["customer_email"]) if s.get("order_id") else None
         return {
             "order": order,
             "policies": retrieve_policies(s["intent"]),
@@ -155,6 +162,8 @@ def build_graph(fast, main, checkpointer=None, *, fast_fallback=None, main_fallb
         elif len(order_ids) > 1:
             # Deterministic rule: one ticket = one order. No LLM call needed.
             d = Decision(action="escalate", reason="Message mentions multiple orders; needs human review")
+        elif (s.get('order_id') and not s.get('order')) or (not s.get('order_id') and re.search(r'\b[A-Z]\d{4,}\b', s['message'])):
+            d = Decision(action='escalate', reason='Order unavailable')
         elif s.get("order") and s["order"]["customer_email"].lower() != s["customer_email"].lower():
             # Deterministic identity check BEFORE the LLM sees any order data.
             d = Decision(action="escalate", reason="Customer email does not match the order (identity check failed)")
@@ -211,11 +220,19 @@ def build_graph(fast, main, checkpointer=None, *, fast_fallback=None, main_fallb
                     reply_draft="What new address should we ship this order to?",
                     reason="Missing new address",
                 )
-        return {"decision": d.model_dump(), "audit": [f"decide: {d.action} {d.tool_name or ''}".rstrip()]}
+        expected = {'refund': 'issue_refund', 'order_status': 'order_status', 'address_change': 'update_address'}.get(s.get('intent_hint'))
+        if expected and d.action == 'use_tool' and d.tool_name != expected:
+            d = Decision(action='escalate', reason='Model action did not match the pending request')
+        return {"decision": d.model_dump(mode='json'), "audit": [f"decide: {d.action} {d.tool_name or ''}".rstrip()]}
 
     def policy_check(s: State):
-        r = P.check(s["decision"], s.get("order"), s["customer_email"])
-        return {"policy_result": r, "audit": [f"policy: {r}"]}
+        d = dict(s['decision'])
+        r = P.check(d, s.get("order"), s["customer_email"])
+        if r['allowed']:
+            d['order_id'] = s['order']['order_id']
+            if d['tool_name'] == 'issue_refund':
+                d['amount'] = str(P.refund_amount(d.get('amount'), s['order']['total']))
+        return {"decision": d, "policy_result": r, "audit": [f"policy: {r}"]}
 
     def human_approval(s: State):
         answer = interrupt(
@@ -227,19 +244,24 @@ def build_graph(fast, main, checkpointer=None, *, fast_fallback=None, main_fallb
             }
         )
         ok = str(answer).strip().lower() in ("approve", "approved", "yes", "y")
-        return {"approval": "approved" if ok else "rejected", "audit": [f"approval: {'approved' if ok else 'rejected'}"]}
+        return {"approval": "approved" if ok else "rejected", "approved_decision": dict(s['decision']) if ok else {}, "audit": [f"approval: {'approved' if ok else 'rejected'}"]}
 
     def execute_tool(s: State):
         d = s["decision"]
         try:
             result = T.run_tool(
                 d["tool_name"],
-                order_id=d.get("order_id") or s.get("order_id"),
+                order_id=s['order']['order_id'],
+                customer_email=s['customer_email'],
+                approved=s.get('approval') == 'approved' and s.get('approved_decision') == d,
                 ticket_id=s.get("ticket_id"),
                 amount=d.get("amount"),
                 new_address=d.get("new_address"),
             )
             return {"tool_result": result, "audit": [f"tool: {d['tool_name']} ok"]}
+        except T.ToolError as exc:
+            return {'tool_result': {'ok': False, 'error': str(exc)}, 'loops': MAX_LOOPS,
+                    'audit': ['tool: current state rejected action; human review required']}
         except Exception as e:  # noqa: BLE001 - any tool failure triggers retry/escalation
             return {
                 "tool_result": {"ok": False, "error": str(e)},
@@ -255,44 +277,39 @@ def build_graph(fast, main, checkpointer=None, *, fast_fallback=None, main_fallb
                 "resolution": "needs_info",
                 "audit": ["respond: clarification prepared"],
             }
-        try:
-            msg = _invoke_with_fallback(
-                fast, fast_fallback,
-                [("system", RESPOND_PROMPT), ("human", f"Customer message: {s['message']}\nTool result: {json.dumps(s['tool_result'])}")],
-                stage="respond", call_guard=llm_call_guard,
-            )
-        except DemoLimitReached:
-            return {"reply": "Demo limit reached. Try again later.",
-                    "resolution": "escalated", "audit": ["respond: daily demo model-call limit reached"]}
-        except ModelOutputError:
-            return {"reply": "I've passed your request to a human support agent who will follow up shortly.",
-                    "resolution": "escalated", "audit": ["respond: model unavailable; human follow-up required"]}
-        return {"reply": msg.content, "resolution": "resolved", "audit": ["respond: customer reply prepared"]}
+        result = s['tool_result']
+        if d['tool_name'] == 'issue_refund':
+            reply = f"Your refund of {result['refunded_text']} for {result['order_id']} is confirmed."
+        elif d['tool_name'] == 'update_address':
+            reply = f"The delivery address for {result['order_id']} has been updated to {result['address']}."
+        else:
+            reply = f"Your order {result['order_id']} is {result['status']}."
+        return {'reply': reply, 'resolution': 'resolved', 'audit': ['respond: customer reply prepared']}
 
     def escalate(s: State):
-        if s.get("llm_failure") == "demo_limit":
-            audit_event = "escalate: daily demo model-call limit reached"
-            reply = "Demo limit reached. Try again later."
-        elif s.get("llm_failure"):
-            audit_event = "escalate: model output unavailable"
-            reply = "I've passed your request to a human support agent who will follow up shortly."
-        elif s.get("approval") == "rejected":
-            audit_event = "escalate: approval rejected"
-            reply = "I've passed your request to a human support agent who will follow up shortly."
-        elif s.get("policy_result") and not s["policy_result"]["allowed"]:
-            audit_event = f"escalate: policy blocked ({s['policy_result']['reason']})"
-            reply = "I've passed your request to a human support agent who will follow up shortly."
-        elif s.get("tool_result") and not s["tool_result"].get("ok"):
-            audit_event = "escalate: tool retries exhausted"
-            reply = "I've passed your request to a human support agent who will follow up shortly."
+        resolution = 'escalated'
+        if s.get('llm_failure') == 'demo_limit':
+            reply = 'Demo limit reached. Try again later.'
+        elif s.get('llm_failure'):
+            reply = 'The AI could not safely interpret this request. Please try again. Human case management is not available in this demo.'
+        elif s.get('approval') == 'rejected':
+            resolution, reply = 'denied', 'The support agent declined this refund. No refund was issued for this request.'
+        elif s.get('policy_result') and not s['policy_result']['allowed']:
+            resolution = 'denied'
+            reason = s['policy_result']['reason']
+            reply = reason + '. No changes were made.'
+            if reason == 'No refundable balance remains':
+                reply = 'This order is already fully refunded; no refundable balance remains.'
+        elif s.get('tool_result') and not s['tool_result'].get('ok'):
+            reply = 'The order changed before this action could finish. No additional action will be attempted automatically. Human case management is not available in this demo.'
+        elif s['decision'].get('reason') == 'Order unavailable' or (s.get('order_id') and not s.get('order')):
+            resolution, reply = 'denied', "We couldn't find an order available to this customer. Check the order ID or contact support."
+        elif s.get('intent') == 'other' and not any(word in s['message'].lower() for word in ('manager', 'terrible', 'scam', 'angry')):
+            resolution, reply = 'unsupported', 'I can help with order tracking, refund eligibility and delivery address updates. Choose one of the examples or tell me your order ID and request.'
         else:
-            audit_event = "escalate: human review required"
-            reply = "I've passed your request to a human support agent who will follow up shortly."
-        return {
-            "reply": reply,
-            "resolution": "escalated",
-            "audit": [audit_event],
-        }
+            reply = 'This request needs human judgment. This portfolio demo does not provide a human case-management or follow-up service.'
+        return {'reply': reply, 'resolution': resolution,
+                'audit': [f'escalate: {resolution}; demo routing outcome recorded']}
 
     def log(s: State):
         audit = [*s.get("audit", []), "log: audit record written"]

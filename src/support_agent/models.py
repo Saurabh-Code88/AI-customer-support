@@ -35,6 +35,7 @@ class TicketRecord(Base):
     __tablename__ = "tickets"
 
     ticket_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    conversation_id: Mapped[str | None] = mapped_column(ForeignKey('conversations.conversation_id'), nullable=True, index=True)
     message: Mapped[str] = mapped_column(Text, nullable=False)
     email: Mapped[str] = mapped_column(String(200), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -54,6 +55,43 @@ class AuditEvent(Base):
     )
     position: Mapped[int] = mapped_column(Integer, nullable=False)
     event: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class Submission(Base):
+    """One intended customer operation, shared across sync/stream retries."""
+    __tablename__ = "submissions"
+
+    customer_email: Mapped[str] = mapped_column(String(200), primary_key=True)
+    request_key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    payload_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    ticket_id: Mapped[str] = mapped_column(ForeignKey("tickets.ticket_id"))
+
+
+class Conversation(Base):
+    __tablename__ = 'conversations'
+    conversation_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    customer_email: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(80), nullable=False, default='New conversation')
+    last_order_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    pending_ticket_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    busy_ticket_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    next_position: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[float] = mapped_column(Float, nullable=False)
+    updated_at: Mapped[float] = mapped_column(Float, nullable=False)
+
+
+class ConversationMessage(Base):
+    __tablename__ = 'conversation_messages'
+    __table_args__ = (UniqueConstraint('conversation_id', 'event_key'),
+                      UniqueConstraint('conversation_id', 'position'))
+    message_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey('conversations.conversation_id'), nullable=False, index=True)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    event_key: Mapped[str] = mapped_column(String(180), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    ticket_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
 
 
 class UsageCounter(Base):

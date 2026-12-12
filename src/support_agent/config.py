@@ -1,5 +1,6 @@
 """Model setup. Gemini = reasoning (decide node). Groq = fast steps (classify, respond)."""
 import os
+from decimal import Decimal
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -25,7 +26,7 @@ APP_ENV = (os.getenv("ENV") or os.getenv("APP_ENV", "development")).lower()
 
 # Business rules (enforced in plain code, never by the LLM)
 REFUND_WINDOW_DAYS = int(os.getenv("REFUND_WINDOW_DAYS", "30"))
-REFUND_AUTO_LIMIT = float(os.getenv("REFUND_AUTO_LIMIT", "2000"))
+REFUND_AUTO_LIMIT = Decimal(os.getenv("REFUND_AUTO_LIMIT", "2000"))
 MAX_LOOPS = int(os.getenv("MAX_LOOPS", "2"))
 LLM_TIMEOUT_SECONDS = float(os.getenv("LLM_TIMEOUT_SECONDS", "30"))
 LLM_MAX_RETRIES = int(os.getenv("LLM_MAX_RETRIES", "2"))
@@ -44,11 +45,11 @@ def get_provider_llm(provider: str):
     if provider == "groq":
         from langchain_groq import ChatGroq
 
-        return ChatGroq(model=GROQ_MODEL, temperature=0, request_timeout=LLM_TIMEOUT_SECONDS, max_retries=0)
+        return ChatGroq(model=GROQ_MODEL, temperature=0, request_timeout=LLM_TIMEOUT_SECONDS, max_retries=0, max_tokens=1024)
     if provider == "gemini":
         from langchain_google_genai import ChatGoogleGenerativeAI
 
-        return ChatGoogleGenerativeAI(model=GEMINI_MODEL, temperature=0, timeout=LLM_TIMEOUT_SECONDS, max_retries=0)
+        return ChatGoogleGenerativeAI(model=GEMINI_MODEL, temperature=0, timeout=LLM_TIMEOUT_SECONDS, max_retries=0, max_output_tokens=1024)
     raise ValueError("Provider must be 'gemini' or 'groq'")
 
 

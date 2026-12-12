@@ -20,7 +20,7 @@ TICKETS = json.loads((ROOT / "evals" / "tickets.json").read_text())
 def test_routing(t, checkpointer):
     tools.reset()
     for oid, amt in t.get("preset_refunded", {}).items():
-        tools.issue_refund(order_id=oid, amount=amt, ticket_id=f"fixture-{t['id']}-{oid}")
+        tools.issue_refund(customer_email=tools.get_order(oid)["customer_email"], approved=True, order_id=oid, amount=amt, ticket_id=f"fixture-{t['id']}-{oid}")
     graph = build_graph(FakeLLM(), FakeLLM(), checkpointer)
     out = run_ticket(graph, t["message"], t["email"], ticket_id=t["id"], approver=lambda p: "approve")
     assert out["resolution"] == t["expect_resolution"]
@@ -33,7 +33,7 @@ def test_rejected_approval_escalates(checkpointer):
     tools.reset()
     graph = build_graph(FakeLLM(), FakeLLM(), checkpointer)
     out = run_ticket(graph, "Please refund order A1002", "b@example.com", approver=lambda p: "reject")
-    assert out["resolution"] == "escalated"
+    assert out["resolution"] == "denied"
     assert tools.get_order("A1002")["refunded"] == 0
 
 
