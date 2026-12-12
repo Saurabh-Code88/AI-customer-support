@@ -6,10 +6,14 @@ This repository builds one FastAPI image with its dashboard served by the app. T
 
 Review the [portfolio limitations](./README.md#portfolio-deployment) before public exposure. This is a
 shared synthetic-data demo, not a production customer authentication system.
-Production disables public role selection unless `PUBLIC_DEMO_AUTH=true` is explicitly
-set. That opt-in lets every visitor impersonate any demo customer or agent, see
-shared data and approve refunds. It must never be used with real customer data.
-Production reset is always disabled; development reset cooldown is global.
+Production is detected if either APP_ENV or ENV indicates production, or RENDER=true.
+Set independent random REVIEWER_ACCESS_CODE and AGENT_ACCESS_CODE values (at least
+16 characters; use 32+ random characters). Share the reviewer code privately; reserve
+the agent code for trusted reviewers. Codes are validated server-side after the
+existing session rate limit. Missing, short or identical agent/customer codes fail
+closed. PUBLIC_DEMO_AUTH no longer bypasses production code requirements. Production
+reset remains disabled. Deploying this update invalidates legacy pre-code tokens.
+Do not set ENV=development on Render; set APP_ENV=production and ENV=production.
 Customer sessions are isolated by signed email identity, **not by browser/visitor**:
 two sessions choosing the same demo email share tickets and orders.
 
@@ -18,9 +22,9 @@ automatic deployment, and creates no database. Supply an **already selected** du
 PostgreSQL URL and both model secrets manually; nothing is provisioned by this audit.
 Set the exact `FRONTEND_ORIGIN`, a random 32+ character `AUTH_JWT_SECRET`,
 `APP_ENV=production`, `WEB_CONCURRENCY=1`, and keep exactly one app instance.
-The template's public auth default is intentionally disabled; without a separately
-implemented trusted identity integration it will serve the UI but not mint sessions.
-For a synthetic public demo, consciously opt in to the shared demo access above.
+The template requires the owner to supply both private access codes before reviewer
+sessions can be issued; no external identity integration is needed for this sandbox.
+For the synthetic reviewer demo, configure the two private codes above.
 
 Render's [Free service limitations](https://render.com/docs/free) include idle sleep,
 ephemeral files and expiring free Postgres. Free compute is a demo option, not a
@@ -122,3 +126,36 @@ Cloud Run can scale down to zero when idle by default; minimum instances can kee
 Platform offers change over time. Free tiers or trials may sleep or scale to zero, impose small CPU, memory, storage, or usage limits, expire credits, or require a billing account or payment card for particular features. Check each provider's current terms and pricing before choosing a host. See the current [Railway plans](https://docs.railway.com/pricing/plans) and [Cloud Run pricing](https://cloud.google.com/run/pricing).
 
 No deployment has been performed as part of preparing this guide.
+
+
+## Owner-only synthetic fixture restoration
+
+Do not run a reset from a browser or public endpoint. No automatic reset is provided.
+The owner must explicitly approve a hosted restore, back up the database and stop all
+application instances before running this command in a trusted maintenance environment
+with this repository/dependencies. Never paste database credentials into shell history.
+Supply OWNER_DEMO_DATABASE_URL through a private environment/secret mechanism; the
+command deliberately ignores DATABASE_URL and never prints the URL or password.
+
+```sh
+python -m support_agent.owner_restore --expected-host HOST --expected-database DATABASE
+```
+
+This is a no-connection dry run. After explicit owner authorization and stopping the
+application, apply against the exact reviewed target:
+
+```sh
+python -m support_agent.owner_restore --expected-host HOST --expected-database DATABASE --ack-app-stopped --confirm RESTORE-SYNTHETIC-DATABASE --apply
+```
+
+Replace HOST and DATABASE with the owner-reviewed hostname and database name, including
+the database suffix in the confirmation. PostgreSQL table locks and a five-second lock
+timeout protect the transaction; unfinished processing, approvals, clarifications or
+failed tickets block restoration. No force option is provided. Resolve unfinished work
+first, or use a separately approved fresh demo database; do not delete checkpoints to
+bypass this check. Only the five known synthetic order rows are restored. Historical
+refund ledgers, tickets, conversations, checkpoints, quotas and schema remain intact;
+old completed refund requests still replay their historical result without executing.
+Historical UI analytics will therefore remain historical, not reset to zero. Restart
+the app, start a new conversation and verify the owned fixtures. This command was not
+executed against the hosted database during release preparation.

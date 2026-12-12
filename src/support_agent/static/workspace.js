@@ -95,8 +95,10 @@ async function loadTicketList(){const epoch=sessionEpoch;try{const r=await api('
 async function startSession(role,email){
   clearSessionState();const epoch=sessionEpoch,controller=new AbortController();activeRequests.add(controller);
   try{
-    const response=await fetch('/auth/session',{method:'POST',signal:controller.signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({role,...(email?{customer_email:email}:{})})});
-    const data=await response.json();assertCurrent(epoch);if(!response.ok)throw new Error(data.detail?.message||'Could not start a session.');
+    const access=await (await fetch('/auth/access',{signal:controller.signal})).json();assertCurrent(epoch);
+    let access_code;if(access[role+'_code_required']){access_code=prompt(role==='agent'?'Enter the private agent access code':'Enter the reviewer access code');if(access_code===null)return;}
+    const response=await fetch('/auth/session',{method:'POST',signal:controller.signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({role,...(access_code?{access_code}:{}),...(email?{customer_email:email}:{})})});
+    const data=await response.json();assertCurrent(epoch);if(!response.ok)throw new Error(typeof data.detail==='string'?data.detail:(data.detail?.message||'Could not start a session.'));
     session=data;localStorage.setItem('northstar-session',JSON.stringify(data));$('#rolePicker').hidden=session.role==='agent';$('#appShell').hidden=session.role!=='agent';
     $('#sessionLabel').textContent=role==='agent'?'Support agent workspace':`Customer session \u00b7 ${email}`;
     $$('[data-role]').forEach(b=>b.hidden=!(b.dataset.role==='both'||b.dataset.role===role));

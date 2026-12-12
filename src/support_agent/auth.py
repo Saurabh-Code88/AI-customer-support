@@ -1,6 +1,7 @@
 """Signed, short-lived identities for the public portfolio sandbox."""
 from dataclasses import dataclass
 import hashlib
+import hmac
 import os
 import time
 import uuid
@@ -26,9 +27,33 @@ def jwt_secret() -> str:
     return os.getenv("AUTH_JWT_SECRET", "").strip()
 
 
+def production_mode(configured=None) -> bool:
+    # Any production signal wins; ENV=development must not override APP_ENV.
+    return os.getenv('RENDER', '').lower() == 'true' or any(
+        str(value).strip().lower() in {'prod', 'production'}
+        for value in (configured, os.getenv('APP_ENV'), os.getenv('ENV'))
+    )
+
+
+def access_code_required(role, configured=None):
+    return production_mode(configured) or bool(os.getenv(
+        'AGENT_ACCESS_CODE' if role == 'agent' else 'REVIEWER_ACCESS_CODE', ''
+    ))
+
+
+def validate_access_code(role, supplied, configured=None):
+    if not access_code_required(role, configured):
+        return
+    reviewer = os.getenv('REVIEWER_ACCESS_CODE', '')
+    expected = os.getenv('AGENT_ACCESS_CODE' if role == 'agent' else 'REVIEWER_ACCESS_CODE', '')
+    if len(expected) < 16 or (role == 'agent' and expected == reviewer):
+        raise HTTPException(403, 'Reviewer access is unavailable. Contact the project owner.')
+    if not supplied or not hmac.compare_digest(supplied.encode(), expected.encode()):
+        raise HTTPException(403, 'Access code not accepted. Contact the project owner.')
+
+
 def validate_auth_configuration() -> None:
-    environment = (os.getenv("ENV") or os.getenv("APP_ENV", "development")).lower()
-    if environment not in {"prod", "production"}:
+    if not production_mode():
         return
     missing = []
     if not jwt_secret():
@@ -56,7 +81,7 @@ def issue_token(role: Role, email: str | None = None) -> tuple[str, int]:
     ttl = token_ttl()
     now = int(time.time())
     claims = {"iss": ISSUER, "sub": email or "support-agent", "role": role, "iat": now,
-              "exp": now + ttl, "jti": uuid.uuid4().hex}
+              "exp": now + ttl, "jti": uuid.uuid4().hex, "access_version": 2}
     return jwt.encode(claims, secret, algorithm="HS256"), ttl
 
 
@@ -65,6 +90,8 @@ def require_principal(credentials: HTTPAuthorizationCredentials | None = Depends
         raise HTTPException(401, detail={"code": "missing_token", "message": "Choose a role to start a secure session."}, headers={"WWW-Authenticate": "Bearer"})
     try:
         claims = jwt.decode(credentials.credentials, jwt_secret(), algorithms=["HS256"], issuer=ISSUER, options={"require": ["sub", "role", "iat", "exp"]})
+        if production_mode() and claims.get("access_version") != 2:
+            raise jwt.InvalidTokenError("Please start a new reviewer session")
         role = claims.get("role")
         email = claims.get("sub") if role == "customer" else None
         if role not in {"customer", "agent"} or (role == "customer" and not isinstance(email, str)):

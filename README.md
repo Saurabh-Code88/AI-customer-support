@@ -1,4 +1,6 @@
-﻿# Northstar
+# Northstar
+
+[Live demo](https://ai-customer-support-0j1q.onrender.com) ? [GitHub repository](https://github.com/Saurabh-Code88/AI-customer-support)
 
 **An AI support workspace that turns order questions into policy-checked actions, with human approval when it matters.**
 
@@ -109,12 +111,20 @@ See [DEPLOY.md](DEPLOY.md) for configuration and operational instructions. The
 [Render template](render.yaml) selects free web compute, disables automatic deploys
 and provisions **no database**. Select existing durable PostgreSQL separately;
 review current host/provider pricing and limits before authorizing any service.
-No hosted demo URL is published yet.
+Hosted at https://ai-customer-support-0j1q.onrender.com. Free Render compute can
+sleep when idle: allow roughly a minute or longer for a cold start, then refresh
+if necessary.
 
 - Use exactly one worker and one instance; approval locks are process-local.
-- Public role selection is disabled in production by default. Enabling
-  `PUBLIC_DEMO_AUTH=true` intentionally lets visitors choose any synthetic customer
-  or agent, including approving demo refunds. This is not commercial authentication.
+- Reviewer access requires a private customer code supplied by the owner; agent
+  review requires a separate private agent code. Codes are entered at login and
+  validated server-side, never published here. The legacy `PUBLIC_DEMO_AUTH` flag
+  cannot bypass code checks in the release update. Ask the owner for access; do not
+  enter personal information. This is not commercial authentication.
+- **Rollout status:** the hosted version was observed issuing code-free customer and
+  agent sessions. The access-control update in this repository still requires owner
+  deployment and Render secret configuration; do not assume the live site is gated
+  until the owner verifies missing/wrong codes are rejected.
 - Visitors selecting the same demo customer share that customer's saved sandbox data.
 - Ordinary escalation case management is not implemented. Approval polling is bounded;
   reopen a conversation to recheck after polling stops.
@@ -126,3 +136,21 @@ No hosted demo URL is published yet.
 
 Python 3.12 · FastAPI · LangGraph/LangChain · Gemini · Groq · SQLAlchemy ·
 PostgreSQL · Alembic · Docker · HTML/CSS/JavaScript · pytest · Ruff
+
+
+## Synthetic walkthrough recording
+
+A 75-second 1440x900 walkthrough is generated locally under `demo/` (intentionally
+excluded from Git). It uses FakeLLM and disposable SQLite, never the hosted database.
+With development dependencies, local Playwright and Microsoft Edge available:
+
+```sh
+python scripts/demo_server.py
+# In a separate terminal, against this freshly started disposable server only:
+node scripts/record-demo.cjs
+```
+
+The recording covers guided examples, tracking, refund clarification, automatic
+refund, human approval, customer confirmation, execution trace and analytics. The
+output is `demo/northstar-synthetic-walkthrough.webm` with selected stills alongside.
+No hosted reset is needed to reproduce it. FFmpeg is optional for MP4 conversion.

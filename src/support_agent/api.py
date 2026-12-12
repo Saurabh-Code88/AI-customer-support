@@ -39,7 +39,7 @@ from . import database
 from . import conversations
 from .database import database_ready
 from .logging_config import configure_logging, redact_emails, ticket_context
-from .auth import Principal, issue_token, require_principal, require_role, validate_auth_configuration
+from .auth import Principal, issue_token, require_principal, require_role, validate_auth_configuration, production_mode, access_code_required, validate_access_code
 from .security import RequestSizeLimitMiddleware
 from .presentation import customer_ticket, FAILED
 
@@ -70,6 +70,7 @@ def _invalid_customer_email() -> JSONResponse:
 
 
 class SessionIn(BaseModel):
+    access_code: str | None = Field(default=None, max_length=256, repr=False)
     role: Literal["customer", "agent"]
     customer_email: str | None = Field(default=None, min_length=3, max_length=200)
 
@@ -126,7 +127,7 @@ def create_app(graph=None) -> FastAPI:
                        allow_methods=["GET", "POST", "OPTIONS"], allow_headers=["Authorization", "Content-Type", "Idempotency-Key"])
     app.add_middleware(
         RequestSizeLimitMiddleware, max_bytes=MAX_REQUEST_BODY_BYTES,
-        secure_hsts=APP_ENV in {"prod", "production"},
+        secure_hsts=production_mode(APP_ENV),
     )
 
     @app.exception_handler(RequestValidationError)
@@ -242,8 +243,13 @@ def create_app(graph=None) -> FastAPI:
         return sorted({order["customer_email"] for order in tools.list_orders()})
 
     def ensure_demo_auth():
-        if APP_ENV in {'prod', 'production'} and os.getenv('PUBLIC_DEMO_AUTH', 'false').lower() != 'true':
-            raise HTTPException(403, 'Public demo authentication is disabled')
+        if production_mode(APP_ENV) and not os.getenv('REVIEWER_ACCESS_CODE'):
+            raise HTTPException(403, 'Reviewer access is not configured')
+
+    @app.get('/auth/access')
+    def auth_access():
+        return {role + '_code_required': access_code_required(role, APP_ENV)
+                for role in ('customer', 'agent')}
 
     @app.post("/auth/session")
     def create_session(body: SessionIn, request: Request):
@@ -251,6 +257,7 @@ def create_app(graph=None) -> FastAPI:
         ip = request.client.host if request.client else 'unknown'
         if not database.consume_quota('session_ip', hashlib.sha256(ip.encode()).hexdigest(), limit=10, window_seconds=60):
             raise HTTPException(429, 'Too many session requests')
+        validate_access_code(body.role, body.access_code, APP_ENV)
         email = None
         if body.role == "customer":
             email = (body.customer_email or "").strip().lower()
@@ -473,7 +480,7 @@ def create_app(graph=None) -> FastAPI:
 
     @app.post("/demo/reset")
     def demo_reset(_principal: Principal = Depends(require_role("agent"))):
-        if APP_ENV in {'prod', 'production'}:
+        if production_mode(APP_ENV):
             raise HTTPException(403, 'Reset is disabled in production')
         if not database.consume_quota(
             "demo_reset_session", 'global', limit=1,

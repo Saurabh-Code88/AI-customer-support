@@ -14,3 +14,11 @@ audit.jsonl
 *.sqlite3
 *.db-wal
 *.db-shm
+
+audit/
+demo/
+.ruff_cache/
+
+audit/
+demo/
+.ruff_cache/

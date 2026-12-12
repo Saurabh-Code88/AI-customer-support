@@ -9,6 +9,10 @@ services:
     healthCheckPath: /ready
     autoDeployTrigger: off
     envVars:
+      - key: REVIEWER_ACCESS_CODE
+        sync: false
+      - key: AGENT_ACCESS_CODE
+        sync: false
       - key: PUBLIC_DEMO_AUTH
         value: "false"
       - key: DATABASE_URL

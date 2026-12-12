@@ -40,3 +40,5 @@ dist/
 node_modules/
 playwright-report/
 test-results/
+# Generated local demo recording (approved stills may be curated separately)
+demo/
