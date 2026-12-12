@@ -98,13 +98,13 @@ def test_quota_counter_enforces_limit_and_resets_by_window():
     assert consume_quota("test_scope", "hashed-test-key", limit=1, window_seconds=60, now=180)
 
 
-def test_demo_reset_has_per_session_cooldown(client):
+def test_demo_reset_cooldown_cannot_be_bypassed_by_new_session(client):
     first = auth_headers("agent")
     assert client.post("/demo/reset", headers=first).status_code == 200
     blocked = client.post("/demo/reset", headers=first)
     assert blocked.status_code == 429
     assert blocked.json()["error"]["code"] == "reset_rate_limited"
-    assert client.post("/demo/reset", headers=auth_headers("agent")).status_code == 200
+    assert client.post("/demo/reset", headers=auth_headers("agent")).status_code == 429
 
 
 def test_readiness_requires_database(client, monkeypatch):
@@ -176,7 +176,7 @@ def test_large_refund_needs_approval_then_approve(client):
 def test_large_refund_reject_escalates(client):
     tid = client.post("/tickets", json={"message": "Please refund order A1002"}, headers=auth_headers("customer", "b@example.com")).json()["ticket_id"]
     done = client.post(f"/tickets/{tid}/approval", json={"decision": "reject"}, headers=auth_headers("agent")).json()
-    assert done["status"] == "escalated"
+    assert done["status"] == "denied"
     assert tools.get_order("A1002")["refunded"] == 0
 
 
@@ -250,8 +250,8 @@ def test_validation_and_demo(client):
     assert client.post("/tickets", json={"message": "x"}).status_code == 422
     assert client.post("/tickets", json={"message": "hello there", "email": "a@example.com"}).status_code == 422
     assert len(client.get("/demo/orders", headers=auth_headers("agent")).json()) == 5
-    tools.issue_refund(order_id="A1001", amount=100, ticket_id="T-demo-reset")
-    tools.update_address(order_id="A1003", new_address="Changed address")
+    tools.issue_refund(customer_email="a@example.com", order_id="A1001", amount=100, ticket_id="T-demo-reset")
+    tools.update_address(customer_email="c@example.com", order_id="A1003", new_address="Changed address")
     assert client.post("/demo/reset", headers=auth_headers("agent")).json() == {"ok": True}
     orders = client.get("/demo/orders", headers=auth_headers("agent")).json()
     assert set(orders[0]) == {"order_id", "customer_email", "status", "total", "refunded"}
@@ -373,7 +373,7 @@ def test_env_production_requires_provider_secrets(monkeypatch):
     from support_agent.auth import validate_auth_configuration
 
     monkeypatch.setenv("ENV", "production")
-    monkeypatch.setenv("AUTH_JWT_SECRET", "test-secret")
+    monkeypatch.setenv("AUTH_JWT_SECRET", "test-secret-for-production-configuration-only")
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     with pytest.raises(RuntimeError, match="GOOGLE_API_KEY, GROQ_API_KEY are required"):

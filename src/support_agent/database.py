@@ -189,6 +189,94 @@ def create_ticket(ticket_id: str, message: str, email: str) -> None:
     upsert_ticket(ticket_id, message, email, status="processing")
 
 
+class SubmissionConflict(ValueError):
+    pass
+
+
+def submission_hash(message, conversation_id=None):
+    import hashlib
+    payload = message if conversation_id is None else __import__("json").dumps([conversation_id, message])
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def find_submission(email, request_key, message, conversation_id=None):
+    from .models import Submission
+
+    with get_session_factory()() as session:
+        row = session.get(Submission, (email.lower(), request_key))
+        if row is None:
+            return None
+        if row.payload_hash != submission_hash(message, conversation_id):
+            raise SubmissionConflict('Idempotency key was already used for a different request')
+        return row.ticket_id
+
+
+def reserve_submission(email, request_key, message):
+    """The unique customer/key constraint chooses one execution under concurrency."""
+    import hashlib
+    import uuid
+    from sqlalchemy.exc import IntegrityError
+    from .models import Submission, TicketRecord
+
+    ticket_id = 'T-' + uuid.uuid4().hex
+    try:
+        with get_session_factory().begin() as session:
+            session.add(TicketRecord(ticket_id=ticket_id, message=message, email=email,
+                                     status='processing', created_at=time.time(),
+                                     values_json={}, steps_json=[]))
+            session.flush()
+            session.add(Submission(customer_email=email.lower(), request_key=request_key,
+                                   payload_hash=hashlib.sha256(message.encode()).hexdigest(),
+                                   ticket_id=ticket_id))
+        return ticket_id, True
+    except IntegrityError:
+        existing = find_submission(email, request_key, message)
+        if existing is None:
+            raise
+        return existing, False
+
+
+def claim_failed_ticket(ticket_id):
+    from sqlalchemy import update
+    from .models import TicketRecord
+
+    with get_session_factory().begin() as session:
+        result = session.execute(update(TicketRecord).where(
+            TicketRecord.ticket_id == ticket_id, TicketRecord.status == 'failed',
+        ).values(status='processing'))
+        return result.rowcount == 1
+
+
+def fail_ticket(ticket_id):
+    """Keep checkpoints/ledger untouched; failure is an explicit recoverable outcome."""
+    from sqlalchemy import update
+    from .models import TicketRecord
+
+    with get_session_factory().begin() as session:
+        session.execute(update(TicketRecord).where(
+            TicketRecord.ticket_id == ticket_id,
+            TicketRecord.status == 'processing',
+        ).values(status='failed'))
+
+
+def recover_abandoned_tickets():
+    """Single-worker startup only: do not execute abandoned financial work automatically."""
+    from sqlalchemy import update
+    from .models import TicketRecord
+
+    with get_session_factory().begin() as session:
+        session.execute(update(TicketRecord).where(TicketRecord.status == 'processing').values(status='failed'))
+
+
+def recorded_refund(ticket_id):
+    from sqlalchemy import select
+    from .models import RefundRecord
+
+    with get_session_factory()() as session:
+        record = session.scalar(select(RefundRecord).where(RefundRecord.ticket_id == ticket_id))
+        return dict(record.result_json) if record else None
+
+
 def upsert_ticket(
     ticket_id: str,
     message: str,
@@ -215,7 +303,7 @@ def upsert_ticket(
         now = created_at or (record.created_at if record else None)
         now = now or time.time()
         resolved_at = record.resolved_at if record else None
-        if status in ("resolved", "escalated", "needs_info") and resolved_at is None:
+        if status in ("resolved", "denied", "unsupported", "escalated") and resolved_at is None:
             resolved_at = time.time()
         if record is None:
             record = TicketRecord(ticket_id=ticket_id, message=message, email=email, created_at=now)
@@ -224,7 +312,7 @@ def upsert_ticket(
         record.email = email
         record.status = status
         record.created_at = now
-        record.resolved_at = resolved_at
+        record.resolved_at = None if status in ("processing", "needs_info", "pending_approval", "failed") else resolved_at
         record.values_json = safe_values
         record.steps_json = steps if steps is not None else (record.steps_json or [])
         if audit is not None:
@@ -246,6 +334,7 @@ def get_ticket(ticket_id: str) -> dict | None:
         audit = session.query(AuditEvent.event).filter_by(ticket_id=ticket_id).order_by(AuditEvent.position).all()
         return {
             "ticket_id": record.ticket_id,
+            "conversation_id": record.conversation_id,
             "message": record.message,
             "email": record.email,
             "status": record.status,
@@ -296,9 +385,16 @@ def analytics() -> dict:
         item["values"].get("approval") in ("approved", "rejected") for item in tickets
     )
     durations = [
-        item["resolved_at"] - item["created_at"] for item in tickets if item["resolved_at"]
+        item["resolved_at"] - item["created_at"] for item in tickets if item["status"] in {"resolved", "denied", "unsupported", "escalated"} and item["resolved_at"]
     ]
+    from collections import Counter
+    counts = {state: 0 for state in ('resolved', 'denied', 'unsupported', 'escalated', 'needs_info', 'pending_approval', 'processing', 'failed')}
+    counts.update(Counter(item['status'] for item in tickets))
     return {
+        'state_counts': counts,
+        'state_percentages': {state: round(count / total * 100, 2) if total else 0 for state, count in counts.items()},
+        'needs_info_count': counts['needs_info'],
+        'denominator': 'All stored tickets; resolution time excludes awaiting-info, pending, processing and failed tickets.',
         "total_tickets": total,
         "auto_resolution_rate": round(auto_resolved / total * 100, 1) if total else 0,
         "escalation_rate": round(escalated / total * 100, 1) if total else 0,

@@ -4,6 +4,7 @@ Run:  python -m uvicorn support_agent.api:app --reload      (from the project fo
 Open: http://127.0.0.1:8000
 """
 import hashlib
+import os
 import json
 import re
 import time
@@ -29,15 +30,18 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from langgraph.types import Command
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from . import tools
 from . import database
+from . import conversations
 from .database import database_ready
 from .logging_config import configure_logging, redact_emails, ticket_context
 from .auth import Principal, issue_token, require_principal, require_role, validate_auth_configuration
 from .security import RequestSizeLimitMiddleware
+from .presentation import customer_ticket, FAILED
 
 STATIC = Path(__file__).parent / "static"
 logger = configure_logging()
@@ -46,6 +50,12 @@ logger = configure_logging()
 class TicketIn(BaseModel):
     model_config = {"extra": "forbid"}
     message: str = Field(min_length=3, max_length=2000)
+    conversation_id: str | None = Field(default=None, max_length=64)
+
+    @field_validator('message', mode='before')
+    @classmethod
+    def normalize_message(cls, value):
+        return value.strip() if isinstance(value, str) else value
 
 
 def _valid_customer_email(email: str | None) -> bool:
@@ -99,6 +109,7 @@ def create_app(graph=None) -> FastAPI:
     async def lifespan(_app):
         validate_auth_configuration()
         database.run_migrations()
+        database.recover_abandoned_tickets()
         from .seed import seed_orders
 
         seed_orders()
@@ -110,8 +121,9 @@ def create_app(graph=None) -> FastAPI:
             yield
 
     app = FastAPI(title="Support Resolution Agent", lifespan=lifespan)
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
     app.add_middleware(CORSMiddleware, allow_origins=[FRONTEND_ORIGIN], allow_credentials=True,
-                       allow_methods=["GET", "POST", "OPTIONS"], allow_headers=["Authorization", "Content-Type"])
+                       allow_methods=["GET", "POST", "OPTIONS"], allow_headers=["Authorization", "Content-Type", "Idempotency-Key"])
     app.add_middleware(
         RequestSizeLimitMiddleware, max_bytes=MAX_REQUEST_BODY_BYTES,
         secure_hsts=APP_ENV in {"prod", "production"},
@@ -201,12 +213,44 @@ def create_app(graph=None) -> FastAPI:
             raise HTTPException(status_code=503, detail="Database unavailable")
         return {"ok": True, "database": "ready"}
 
+    @app.post('/conversations')
+    def new_conversation(principal: Principal = Depends(require_role('customer'))):
+        return conversations.create(principal.email)
+
+    @app.get('/conversations')
+    def conversation_list(principal: Principal = Depends(require_role('customer'))):
+        return conversations.list_owned(principal.email)
+
+    @app.get('/conversations/{conversation_id}')
+    def conversation_detail(conversation_id: str, principal: Principal = Depends(require_role('customer'))):
+        return conversations.detail(conversation_id, principal.email)
+
+    @app.get('/customer/orders')
+    def customer_orders(principal: Principal = Depends(require_role('customer'))):
+        from sqlalchemy import select, func
+        from .models import Order
+        from .config import REFUND_AUTO_LIMIT
+        with database.get_session_factory()() as session:
+            rows = session.scalars(select(Order).where(func.lower(Order.customer_email) == principal.email.lower()))
+            return [{'order_id': r.order_id, 'status': r.status, 'total': str(r.total),
+                     'refunded': str(r.refunded), 'days_since_delivery': r.days_since_delivery,
+                     'refund_requires_approval': r.total - r.refunded > REFUND_AUTO_LIMIT} for r in rows]
+
     @app.get("/auth/customers")
     def auth_customers():
+        ensure_demo_auth()
         return sorted({order["customer_email"] for order in tools.list_orders()})
 
+    def ensure_demo_auth():
+        if APP_ENV in {'prod', 'production'} and os.getenv('PUBLIC_DEMO_AUTH', 'false').lower() != 'true':
+            raise HTTPException(403, 'Public demo authentication is disabled')
+
     @app.post("/auth/session")
-    def create_session(body: SessionIn):
+    def create_session(body: SessionIn, request: Request):
+        ensure_demo_auth()
+        ip = request.client.host if request.client else 'unknown'
+        if not database.consume_quota('session_ip', hashlib.sha256(ip.encode()).hexdigest(), limit=10, window_seconds=60):
+            raise HTTPException(429, 'Too many session requests')
         email = None
         if body.role == "customer":
             email = (body.customer_email or "").strip().lower()
@@ -221,91 +265,149 @@ def create_app(graph=None) -> FastAPI:
     def index():
         return FileResponse(STATIC / "index.html")
 
-    @app.post("/tickets")
-    def create_ticket(request: Request, body: TicketIn, principal: Principal = Depends(require_role("customer"))):
-        if not _valid_customer_email(principal.email):
-            return _invalid_customer_email()
-        if not database.daily_llm_capacity_available():
-            return demo_limit_response()
-        limited = ticket_rate_limit(request, principal)
-        if limited:
-            return limited
-        ticket_id = f"T-{uuid.uuid4().hex[:6]}"
-        created_at = time.time()
-        email = principal.email
-        database.create_ticket(ticket_id, body.message.strip(), email)
-        with ticket_context(ticket_id):
-            logger.info("Ticket processing started")
-            g = get_graph()
-            result = g.invoke(
-                {"ticket_id": ticket_id, "message": body.message.strip(), "customer_email": email},
-                cfg(ticket_id),
-            )
-            pending = result["__interrupt__"][0].value if "__interrupt__" in result else None
-            remember(ticket_id, {**result, "message": body.message.strip(), "customer_email": email, "approval": "pending" if pending else result.get("approval")}, created_at=created_at)
-            logger.info("Ticket processing paused for approval" if pending else "Ticket processing completed")
-        return _shape(ticket_id, result, pending)
+    def ticket_response(ticket_id, principal):
+        info = database.get_ticket(ticket_id)
+        if info is None or (principal.role == 'customer' and info['email'].lower() != principal.email.lower()):
+            raise HTTPException(404, 'Ticket not found')
+        values = info['values']
+        pending = {'proposed_action': values.get('decision', {})} if info['status'] == 'pending_approval' else None
+        if principal.role == 'customer':
+            return {**customer_ticket(ticket_id, values, principal.email, status=info['status'], pending=pending, info=info),
+                    'conversation_id': info['conversation_id']}
+        return {**_shape(ticket_id, values, pending), **{key: info[key] for key in
+                ('message', 'email', 'steps', 'created_at', 'resolved_at')},
+                'status': info['status'], 'audit': info['audit'],
+                'order': values.get('order'), 'decision': values.get('decision'),
+                'policy_result': values.get('policy_result')}
 
-    @app.post("/tickets/stream")
-    def create_ticket_stream(request: Request, body: TicketIn, principal: Principal = Depends(require_role("customer"))):
+    def prepare_submission(request, body, principal):
         if not _valid_customer_email(principal.email):
             return _invalid_customer_email()
-        if not database.daily_llm_capacity_available():
-            return demo_limit_response()
-        limited = ticket_rate_limit(request, principal)
-        if limited:
-            return limited
-        ticket_id = f"T-{uuid.uuid4().hex[:6]}"
-        created_at = time.time()
-        initial = {"ticket_id": ticket_id, "message": body.message.strip(), "customer_email": principal.email}
-        database.create_ticket(ticket_id, initial["message"], initial["customer_email"])
+        if body.conversation_id:
+            conversations.detail(body.conversation_id, principal.email)
+        key = request.headers.get('Idempotency-Key') or uuid.uuid4().hex
+        if not re.fullmatch(r'[A-Za-z0-9_-]{8,128}', key):
+            raise HTTPException(422, 'Invalid Idempotency-Key')
+        try:
+            existing = database.find_submission(principal.email, key, body.message, body.conversation_id)
+            if existing and database.get_ticket(existing)['status'] != 'failed':
+                return existing, False, False
+            if existing and database.recorded_refund(existing):
+                return existing, database.claim_failed_ticket(existing), True
+            if not database.daily_llm_capacity_available():
+                return demo_limit_response()
+            limited = ticket_rate_limit(request, principal)
+            if limited:
+                return limited
+            if existing:
+                return existing, database.claim_failed_ticket(existing), True
+            ticket_id, execute = (conversations.reserve(principal.email, key, body.message, body.conversation_id)
+                                  if body.conversation_id else database.reserve_submission(principal.email, key, body.message))
+            return ticket_id, execute, False
+        except database.SubmissionConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    def execute_submission(ticket_id, body, principal, retry):
+        initial = {'ticket_id': ticket_id, 'message': database.get_ticket(ticket_id)['values'].get('input_message', body.message),
+                   'customer_email': principal.email, 'resolution': None, 'approval': None, 'llm_failure': None,
+                   'intent_hint': database.get_ticket(ticket_id)['values'].get('intent_hint')}
+        if retry:
+            refund = database.recorded_refund(ticket_id)
+            if refund:
+                # A commit may have succeeded before a response/checkpoint failed.
+                # The ledger is authoritative: never ask the model to invent another action.
+                return {**initial, 'order_id': refund['order_id'],
+                        'order': tools.get_customer_order(refund['order_id'], principal.email),
+                        'decision': {'action': 'use_tool', 'tool_name': 'issue_refund',
+                                     'order_id': refund['order_id'], 'amount': str(refund['refunded'])},
+                        'tool_result': refund, 'resolution': 'resolved',
+                        'reply': f"Your refund of {refund['refunded_text']} was recorded. It has not been repeated.",
+                        'audit': ['tool: recorded refund recovered', 'log: audit record written']}
         g = get_graph()
+        if retry:
+            snap = g.get_state(cfg(ticket_id))
+            values = dict(snap.values or {})
+            old_order = values.get('order') or {}
+            if old_order and not tools.get_customer_order(old_order.get('order_id'), principal.email):
+                raise RuntimeError('Legacy checkpoint requires support review')
+            if values.get('resolution') and not snap.next:
+                if values['resolution'] == 'needs_info' and database.get_ticket(ticket_id)['values'].get('input_message'):
+                    return g.invoke(initial, cfg(ticket_id))
+                return values
+            if values:
+                # Resume the same saved action, not a newly classified financial request.
+                return g.invoke(None, cfg(ticket_id))
+        return g.invoke(initial, cfg(ticket_id))
+
+    def save_result(ticket_id, result, body, principal):
+        pending = result.get('__interrupt__')
+        remember(ticket_id, {**result, 'message': body.message, 'customer_email': principal.email,
+                             'approval': 'pending' if pending else result.get('approval')})
+        conversations.record_reply(ticket_id, ticket_response(ticket_id, principal))
+
+    @app.post('/tickets')
+    def create_ticket(request: Request, body: TicketIn, principal: Principal = Depends(require_role('customer'))):
+        prepared = prepare_submission(request, body, principal)
+        if isinstance(prepared, JSONResponse):
+            return prepared
+        ticket_id, execute, retry = prepared
+        if execute:
+            try:
+                with ticket_context(ticket_id):
+                    result = execute_submission(ticket_id, body, principal, retry)
+                    save_result(ticket_id, result, body, principal)
+            except Exception as exc:
+                database.fail_ticket(ticket_id)
+                conversations.record_reply(ticket_id, ticket_response(ticket_id, principal))
+                logger.error('Ticket processing failed', extra={'ticket_id': ticket_id, 'error_type': type(exc).__name__})
+                return JSONResponse(status_code=503, content={**ticket_response(ticket_id, principal),
+                                    'error': {'code': 'processing_failed', 'message': FAILED}})
+        packet = ticket_response(ticket_id, principal)
+        return JSONResponse(status_code=202 if packet['status'] == 'processing' else 200, content=packet)
+
+    @app.post('/tickets/stream')
+    def create_ticket_stream(request: Request, body: TicketIn, principal: Principal = Depends(require_role('customer'))):
+        prepared = prepare_submission(request, body, principal)
+        if isinstance(prepared, JSONResponse):
+            return prepared
+        ticket_id, execute, retry = prepared
 
         def events():
-            steps = []
-            labels = {
-                "classify": "Classify request", "retrieve_context": "Retrieve order and policy",
-                "decide": "Propose action", "policy_check": "Check policy",
-                "human_approval": "Await human approval", "execute_tool": "Execute action",
-                "respond": "Prepare response", "escalate": "Escalate to support", "log": "Record audit trail",
-            }
-            logger.info("Streaming ticket processing started", extra={"ticket_id": ticket_id})
-            yield f"event: ticket\ndata: {json.dumps({'ticket_id': ticket_id})}\n\n"
             try:
-                for update in g.stream(initial, cfg(ticket_id), stream_mode="updates"):
-                    for node in update:
-                        step = {"name": node, "label": labels.get(node, node.replace("_", " ").title()), "status": "complete", "at": time.time()}
-                        steps.append(step)
-                        logger.info("Graph step completed", extra={"ticket_id": ticket_id, "graph_step": node})
-                        yield f"event: progress\ndata: {json.dumps(step)}\n\n"
-                values = current_values(g, ticket_id)
-                pending = values.get("__interrupt__", [None])[0]
-                pending_payload = pending.get("value") if pending else None
-                values.update({"message": initial["message"], "customer_email": initial["customer_email"], "approval": "pending" if pending_payload else values.get("approval")})
-                remember(ticket_id, values, created_at=created_at, steps=steps)
-                logger.info("Ticket processing paused for approval" if pending_payload else "Ticket processing completed", extra={"ticket_id": ticket_id})
-                yield f"event: complete\ndata: {json.dumps(_shape(ticket_id, values, pending_payload))}\n\n"
-            except Exception as exc:  # Avoid exception text: provider errors may contain prompts.
-                logger.error("Ticket streaming failed", extra={"ticket_id": ticket_id, "error_type": type(exc).__name__})
-                yield f"event: error\ndata: {json.dumps({'message': 'Ticket processing failed. Please try again.'})}\n\n"
+                yield f'event: ticket\ndata: {json.dumps({"ticket_id": ticket_id})}\n\n'
+                if execute:
+                    if retry:
+                        result = execute_submission(ticket_id, body, principal, True)
+                    else:
+                        g = get_graph()
+                        initial = {'ticket_id': ticket_id, 'message': database.get_ticket(ticket_id)['values'].get('input_message', body.message),
+                   'customer_email': principal.email, 'resolution': None, 'approval': None, 'llm_failure': None,
+                   'intent_hint': database.get_ticket(ticket_id)['values'].get('intent_hint')}
+                        for update in g.stream(initial, cfg(ticket_id), stream_mode='updates'):
+                            for node in update:
+                                if node not in {'classify', 'retrieve_context', 'decide', 'policy_check', 'human_approval', 'execute_tool', 'respond', 'escalate', 'log'}:
+                                    continue
+                                step = {'name': node, 'label': node.replace('_', ' ').title(),
+                                        'status': 'complete', 'at': time.time()}
+                                yield f'event: progress\ndata: {json.dumps(step)}\n\n'
+                        result = current_values(g, ticket_id)
+                    save_result(ticket_id, result, body, principal)
+                yield f'event: complete\ndata: {json.dumps(ticket_response(ticket_id, principal))}\n\n'
+            except Exception as exc:
+                if execute:
+                    database.fail_ticket(ticket_id)
+                conversations.record_reply(ticket_id, ticket_response(ticket_id, principal))
+                logger.error('Ticket streaming failed', extra={'ticket_id': ticket_id, 'error_type': type(exc).__name__})
+                yield f'event: error\ndata: {json.dumps({"ticket_id": ticket_id, "status": "failed", "message": FAILED})}\n\n'
+            finally:
+                if execute:
+                    database.fail_ticket(ticket_id)
 
-        return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        return StreamingResponse(events(), media_type='text/event-stream', headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
 
-    @app.get("/tickets/{ticket_id}")
+    @app.get('/tickets/{ticket_id}')
     def get_ticket(ticket_id: str, principal: Principal = Depends(require_principal)):
-        info = database.get_ticket(ticket_id)
-        if info is None:
-            raise HTTPException(404, "Ticket not found")
-        if principal.role == "customer" and info["email"].lower() != (principal.email or "").lower():
-            raise HTTPException(404, "Ticket not found")
-        with ticket_context(ticket_id):
-            g = get_graph()
-            snap = g.get_state(cfg(ticket_id))
-            pending = snap.tasks[0].interrupts[0].value if snap.next and snap.tasks and snap.tasks[0].interrupts else None
-            values = dict(snap.values or info["values"])
-            logger.info("Ticket detail requested")
-            values["audit"] = info["audit"]
-            return {**_shape(ticket_id, values, pending), "message": info["message"], "email": info["email"], "steps": info["steps"], "policy_result": values.get("policy_result"), "decision": values.get("decision"), "order": values.get("order"), "created_at": info["created_at"], "resolved_at": info["resolved_at"]}
+        return ticket_response(ticket_id, principal)
 
     @app.post("/tickets/{ticket_id}/approval")
     def decide_approval(ticket_id: str, body: ApprovalIn, _principal: Principal = Depends(require_role("agent"))):
@@ -333,6 +435,8 @@ def create_app(graph=None) -> FastAPI:
                 if pending:
                     values["approval"] = "pending"
                 remember(ticket_id, values)
+                customer = Principal(role='customer', email=info['email'], session_id='approval')
+                conversations.record_reply(ticket_id, ticket_response(ticket_id, customer), approval=True)
                 logger.info("Approval decision recorded", extra={"approval_decision": body.decision})
         return _shape(ticket_id, result, pending)
 
@@ -369,8 +473,10 @@ def create_app(graph=None) -> FastAPI:
 
     @app.post("/demo/reset")
     def demo_reset(_principal: Principal = Depends(require_role("agent"))):
+        if APP_ENV in {'prod', 'production'}:
+            raise HTTPException(403, 'Reset is disabled in production')
         if not database.consume_quota(
-            "demo_reset_session", _principal.session_id, limit=1,
+            "demo_reset_session", 'global', limit=1,
             window_seconds=DEMO_RESET_COOLDOWN_SECONDS,
         ):
             return JSONResponse(status_code=429, content={"error": {

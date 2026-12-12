@@ -44,6 +44,7 @@ services:
       MAX_REQUEST_BODY_BYTES: ${MAX_REQUEST_BODY_BYTES:-16384}
       FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:8000}
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
+      PUBLIC_DEMO_AUTH: ${PUBLIC_DEMO_AUTH:-false}
       APP_ENV: ${APP_ENV:-development}
       ENV: ${ENV:-}
       PORT: ${PORT:-8000}

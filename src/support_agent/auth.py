@@ -33,6 +33,10 @@ def validate_auth_configuration() -> None:
     missing = []
     if not jwt_secret():
         raise RuntimeError("AUTH_JWT_SECRET is required in production")
+    if len(jwt_secret()) < 32 or jwt_secret() == 'local-only-change-me-use-a-random-secret':
+        raise RuntimeError('Production requires a random AUTH_JWT_SECRET of at least 32 characters')
+    if int(os.getenv('WEB_CONCURRENCY', '1')) != 1:
+        raise RuntimeError('Approval recovery currently requires WEB_CONCURRENCY=1')
     if not os.getenv("GOOGLE_API_KEY", "").strip():
         missing.append("GOOGLE_API_KEY")
     if not os.getenv("GROQ_API_KEY", "").strip():

@@ -27,10 +27,10 @@ def headers(role, email=None):
 
 def test_refund_idempotency_survives_database_reconfiguration():
     url = current_database_url()
-    result = tools.issue_refund(order_id="A1001", ticket_id="T-durable1")
+    result = tools.issue_refund(customer_email="a@example.com", order_id="A1001", ticket_id="T-durable1")
     configure_database(url)
 
-    retried = tools.issue_refund(order_id="A1001", ticket_id="T-durable1")
+    retried = tools.issue_refund(customer_email="a@example.com", order_id="A1001", ticket_id="T-durable1")
 
     assert retried == result
     assert tools.get_order("A1001")["refunded"] == 1499.0
@@ -68,15 +68,15 @@ def test_pending_approval_survives_checkpointer_reopen():
 
 
 def test_demo_reset_reseeds_database_orders():
-    tools.issue_refund(order_id="A1001", amount=100, ticket_id="T-reset01")
-    tools.update_address(order_id="A1003", new_address="Changed address")
+    tools.issue_refund(customer_email="a@example.com", order_id="A1001", amount=100, ticket_id="T-reset01")
+    tools.update_address(customer_email="c@example.com", order_id="A1003", new_address="Changed address")
 
     tools.reset()
 
     assert len(tools.list_orders()) == 5
     assert tools.get_order("A1001")["refunded"] == 0.0
     assert tools.get_order("A1003")["address"] == "44 Park Street, Kolkata"
-    assert tools.issue_refund(order_id="A1001", amount=100, ticket_id="T-reset01")["refunded"] == 100.0
+    assert tools.issue_refund(customer_email="a@example.com", order_id="A1001", amount=100, ticket_id="T-reset01")["refunded"] == 100.0
     assert tools.get_order("A1001")["refunded"] == 100.0
 
 
