@@ -37,22 +37,31 @@ requests; they are not fabricated production metrics.
 
 ## Try the hosted demo
 
-Recruiters can request a **private reviewer access code** from the repository owner.
+Three entry options share the same Northstar workspace design:
 
 1. Open the [live application](https://ai-customer-support-0j1q.onrender.com).
-2. Select a synthetic customer.
-3. Enter the private reviewer access code when prompted.
-4. Explore the guided order-tracking examples and support conversations.
+2. Select a synthetic customer and choose **Explore Demo** when available. No code
+   is required: tracking, contextual clarification and refund/approval previews are
+   deterministic simulations with **no LLM calls or permanent order changes**.
+3. For the real AI workflow, choose **Private Reviewer Access** and enter a private
+   reviewer code obtained from the repository owner.
+4. **Support Agent** requires a separate private agent code, validated server-side.
 
-Codes are validated server-side. Privileged agent access requires a **separate
-private agent code**, and successful login creates a short-lived JWT session.
-No access codes or credentials are published in this repository.
+The public experience is explicitly labeled synthetic. Its transcripts exist only
+in the current tab's memory and disappear on refresh, logout or account change.
+It cannot read shared conversations, execute tools or submit approval requests to
+agents. Execution traces are labeled simulated, not LangGraph/model execution.
+Public signed sessions expire; they cannot authenticate to the real workflow APIs.
+
+The public feature ships **disabled by default** (`PUBLIC_CUSTOMER_DEMO=false`).
+The owner must deploy this update and enable the flag to expose Explore Demo; until
+then use private reviewer access. No deployment is performed by changing this README.
+Codes and credentials are never published here. Private sessions use short-lived JWTs.
 
 Render may sleep when idle: allow roughly a minute or longer for a cold start,
-then refresh if necessary. Visitors choosing the same synthetic customer share
-that account's saved history. Refund mutations persist, so a previously refunded
-order may have no refundable balance remaining. Only the owner can restore demo
-fixtures through the documented maintenance procedure.
+then refresh if necessary. **Private** reviewers choosing the same synthetic account
+share its saved history and persistent refund mutations. Public previews use fresh
+fixture snapshots regardless of those balances; no hosted reset is needed for them.
 
 ## What it demonstrates
 
@@ -169,8 +178,9 @@ commercial production readiness.
 ## Portfolio deployment
 
 The operational v1.0 deployment uses **Render Docker hosting and Neon PostgreSQL**.
-Reviewer access-code authentication and separate privileged agent protection are
-enabled, with server-side validation and short-lived JWT sessions.
+Private reviewer and privileged agent access remain code-protected with server-side
+validation and short-lived JWT sessions. Public customer previews are a separate,
+optional simulation, never a bypass for those APIs.
 
 See [DEPLOY.md](DEPLOY.md) for configuration, backups and owner-only fixture
 restoration. The [Render template](render.yaml) disables automatic deploys and
@@ -186,7 +196,8 @@ infrastructure or enabling additional services.
   validated server-side, never published here. The legacy `PUBLIC_DEMO_AUTH` flag
   cannot bypass code checks in the release update. Ask the owner for access; do not
   enter personal information. This is not commercial authentication.
-- Visitors selecting the same demo customer share that customer's saved sandbox data.
+- Private reviewers selecting the same demo customer share saved sandbox data;
+  public simulations never load or persist that shared history.
 - Ordinary escalation case management is not implemented. Approval polling is bounded;
   reopen a conversation to recheck after polling stops.
 - Provider call caps are not dollar budgets. Configure provider-side spend/quota limits.
@@ -217,3 +228,12 @@ The recording covers guided examples, tracking, refund clarification, automatic
 refund, human approval, customer confirmation, execution trace and analytics. The
 output is `demo/northstar-synthetic-walkthrough.webm` with selected stills alongside.
 No hosted reset is needed to reproduce it. FFmpeg is optional for MP4 conversion.
+
+
+## AI-assisted development
+
+Northstar was developed with AI assistance using **Cursor and Codex**, supported by
+regression tests, mocked evaluations and bounded real-model verification. The public
+simulation is not evidence of live model execution; use private reviewer access for that.
+The synthetic walkthrough video remains a separate local asset for LinkedIn, not an
+embedded or publicly linked recording in this README.

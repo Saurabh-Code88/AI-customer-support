@@ -13,6 +13,8 @@ services:
         sync: false
       - key: AGENT_ACCESS_CODE
         sync: false
+      - key: PUBLIC_CUSTOMER_DEMO
+        value: "false"
       - key: PUBLIC_DEMO_AUTH
         value: "false"
       - key: DATABASE_URL

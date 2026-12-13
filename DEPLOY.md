@@ -159,3 +159,23 @@ old completed refund requests still replay their historical result without execu
 Historical UI analytics will therefore remain historical, not reset to zero. Restart
 the app, start a new conversation and verify the owned fixtures. This command was not
 executed against the hosted database during release preparation.
+
+
+## Optional public customer simulation
+
+Deploy the public-demo update, then set `PUBLIC_CUSTOMER_DEMO=true` on the existing
+Render web service to expose Explore Demo as the primary login action. The checked-in
+value is false; no deployment or environment change happens automatically. Keep
+`APP_ENV=production`, `ENV=production`, `WEB_CONCURRENCY=1`, the existing strong
+`AUTH_JWT_SECRET`, separate `REVIEWER_ACCESS_CODE` / `AGENT_ACCESS_CODE`, provider keys,
+Neon `DATABASE_URL`, exact `FRONTEND_ORIGIN`, and all quota settings unchanged.
+
+Public tokens have a separate issuer/audience and cannot access private APIs. Public
+requests read only bundled synthetic fixtures, never the live orders/history. Only
+existing rate-limit counters are written; no migrations or new infrastructure are needed.
+Refunds, addresses and high-value approvals are previews only, with no model calls,
+real approval queue entries or shared state changes. Browser history is tab-memory-only;
+refresh/logout/account switching clears it. Private reviewer and agent workflows remain
+available and retain their existing guards. Set the flag back to false to disable all
+public endpoints and reject existing public tokens. Verify guest/private separation,
+login prompts, quota behavior and preview labels after an owner-approved rollout.

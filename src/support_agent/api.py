@@ -37,6 +37,7 @@ from pydantic import BaseModel, Field, field_validator
 from . import tools
 from . import database
 from . import conversations
+from . import public_demo
 from .database import database_ready
 from .logging_config import configure_logging, redact_emails, ticket_context
 from .auth import Principal, issue_token, require_principal, require_role, validate_auth_configuration, production_mode, access_code_required, validate_access_code
@@ -122,6 +123,7 @@ def create_app(graph=None) -> FastAPI:
             yield
 
     app = FastAPI(title="Support Resolution Agent", lifespan=lifespan)
+    app.include_router(public_demo.router)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     app.add_middleware(CORSMiddleware, allow_origins=[FRONTEND_ORIGIN], allow_credentials=True,
                        allow_methods=["GET", "POST", "OPTIONS"], allow_headers=["Authorization", "Content-Type", "Idempotency-Key"])
@@ -239,6 +241,8 @@ def create_app(graph=None) -> FastAPI:
 
     @app.get("/auth/customers")
     def auth_customers():
+        if public_demo.enabled():
+            return sorted({o['customer_email'] for o in public_demo.DEMO_ORDERS})
         ensure_demo_auth()
         return sorted({order["customer_email"] for order in tools.list_orders()})
 
@@ -248,8 +252,9 @@ def create_app(graph=None) -> FastAPI:
 
     @app.get('/auth/access')
     def auth_access():
-        return {role + '_code_required': access_code_required(role, APP_ENV)
-                for role in ('customer', 'agent')}
+        return {'public_customer_demo': public_demo.enabled(),
+                **{role + '_code_required': access_code_required(role, APP_ENV)
+                   for role in ('customer', 'agent')}}
 
     @app.post("/auth/session")
     def create_session(body: SessionIn, request: Request):
