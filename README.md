@@ -1,11 +1,23 @@
 # Northstar
 
-[Live demo](https://ai-customer-support-0j1q.onrender.com) ? [GitHub repository](https://github.com/Saurabh-Code88/AI-customer-support)
+### Agentic AI Customer Support Platform
 
-**An AI support workspace that turns order questions into policy-checked actions, with human approval when it matters.**
+[![Live Demo](https://img.shields.io/badge/Live_Demo-Render-20785f?style=flat)](https://ai-customer-support-0j1q.onrender.com)
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=flat)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat)
+![LangGraph](https://img.shields.io/badge/LangGraph-36454F?style=flat)
+![LangChain](https://img.shields.io/badge/LangChain-36454F?style=flat)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?style=flat)
+![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat)
+[![MIT License](https://img.shields.io/badge/License-MIT-59636e?style=flat)](LICENSE)
 
-Built with FastAPI, LangGraph, Gemini, Groq and PostgreSQL. A controlled portfolio
-sandbox using synthetic orders, not a service for real customers or payments.
+**v1.0 is live:** policy-checked order support with persistent conversations and
+human approval, hosted on Render with Neon PostgreSQL persistence.
+
+[GitHub repository](https://github.com/Saurabh-Code88/AI-customer-support)
+
+A controlled portfolio sandbox using synthetic orders, not a service for real
+customers or payments.
 
 ## The workspace
 
@@ -22,6 +34,25 @@ sandbox using synthetic orders, not a service for real customers or payments.
 
 Screenshots use disposable synthetic test data. Dashboard values come from stored
 requests; they are not fabricated production metrics.
+
+## Try the hosted demo
+
+Recruiters can request a **private reviewer access code** from the repository owner.
+
+1. Open the [live application](https://ai-customer-support-0j1q.onrender.com).
+2. Select a synthetic customer.
+3. Enter the private reviewer access code when prompted.
+4. Explore the guided order-tracking examples and support conversations.
+
+Codes are validated server-side. Privileged agent access requires a **separate
+private agent code**, and successful login creates a short-lived JWT session.
+No access codes or credentials are published in this repository.
+
+Render may sleep when idle: allow roughly a minute or longer for a cold start,
+then refresh if necessary. Visitors choosing the same synthetic customer share
+that account's saved history. Refund mutations persist, so a previously refunded
+order may have no refundable balance remaining. Only the owner can restore demo
+fixtures through the documented maintenance procedure.
 
 ## What it demonstrates
 
@@ -51,7 +82,9 @@ flowchart LR
 Models propose structured actions; Python policy and tool-level checks authorize
 execution. Refund eligibility and balances are checked again within the transaction.
 Alembic manages additive schema migrations. SQLite supports disposable tests and
-local development; PostgreSQL is the deployment database.
+local development; Neon PostgreSQL persists deployed orders, conversations, tickets,
+audit records and resumable workflow state. Render serves the FastAPI application
+and its static frontend from one Docker service.
 
 ## Run locally
 
@@ -82,7 +115,8 @@ are available at `/docs`. Never commit credentials or enter real personal data.
 Use the account-specific prompts. Existing mutations persist, so a previously
 refunded order correctly reports its remaining balance rather than resetting.
 Try “I want a refund”, then provide your owned order ID to see intent-preserving
-clarification. Switch to the agent workspace to review pending approvals.
+clarification. Reviewing pending approvals in the agent workspace requires the
+separate privileged agent access code.
 
 ## Verification
 
@@ -99,21 +133,52 @@ Set `PYTHONPATH=src` for these commands (`$env:PYTHONPATH='src'` in PowerShell).
 Tests use disposable databases and mocked models; PostgreSQL testing accepts a
 separate `TEST_DATABASE_URL`. Never point tests at the live application database.
 
-Validated release baseline: **117 SQLite tests, 117 PostgreSQL tests, 67 focused
-browser checks and 19 mocked AI evaluations passed**. Bounded real-provider
-verification also passed tracking, automatic refund, approval-required refund,
-multi-turn clarification and unauthorized access: **10 total Gemini/Groq calls**.
-These results describe the verified local environment, not a hosted-service SLA.
+### Recorded verification results
+
+| Verification | Result |
+| --- | --- |
+| SQLite release baseline | 117 passed |
+| PostgreSQL release baseline | 117 passed |
+| Browser release checks | 67 passed |
+| Mocked AI evaluations | 19 passed |
+| Real-model scenarios | 5 passed |
+| Access-control release targeted tests | 91 passed |
+| Focused access and maintenance tests | 6 passed |
+| Protected login browser checks | 4 passed |
+
+The release baselines are historical local/disposable-environment results. The
+later access-control, maintenance and protected-login checks are security
+regressions; suites overlap and are **not added into a combined test total**.
+The five bounded real-model scenarios used 10 total Gemini/Groq calls.
+
+### Hosted v1.0 verification
+
+The deployed application passed the following workflow and access checks:
+
+- Order tracking and contextual multi-turn conversations.
+- Missing-information clarification and automatic refund processing.
+- Unauthorized order protection.
+- High-value refund approval and human-in-the-loop workflow completion.
+- Customer outcome synchronization after agent review.
+- Agent execution traces and audit history.
+- Reviewer and separate privileged agent access enforcement.
+
+These are recorded verification results, not a hosted-service SLA or a claim of
+commercial production readiness.
 
 ## Portfolio deployment
 
-See [DEPLOY.md](DEPLOY.md) for configuration and operational instructions. The
-[Render template](render.yaml) selects free web compute, disables automatic deploys
-and provisions **no database**. Select existing durable PostgreSQL separately;
-review current host/provider pricing and limits before authorizing any service.
-Hosted at https://ai-customer-support-0j1q.onrender.com. Free Render compute can
-sleep when idle: allow roughly a minute or longer for a cold start, then refresh
-if necessary.
+The operational v1.0 deployment uses **Render Docker hosting and Neon PostgreSQL**.
+Reviewer access-code authentication and separate privileged agent protection are
+enabled, with server-side validation and short-lived JWT sessions.
+
+See [DEPLOY.md](DEPLOY.md) for configuration, backups and owner-only fixture
+restoration. The [Render template](render.yaml) disables automatic deploys and
+provisions no database; the hosted release uses a separately configured Neon
+PostgreSQL connection. Review host/provider pricing and quotas before changing
+infrastructure or enabling additional services.
+
+### Known limitations
 
 - Use exactly one worker and one instance; approval locks are process-local.
 - Reviewer access requires a private customer code supplied by the owner; agent
@@ -121,10 +186,6 @@ if necessary.
   validated server-side, never published here. The legacy `PUBLIC_DEMO_AUTH` flag
   cannot bypass code checks in the release update. Ask the owner for access; do not
   enter personal information. This is not commercial authentication.
-- **Rollout status:** the hosted version was observed issuing code-free customer and
-  agent sessions. The access-control update in this repository still requires owner
-  deployment and Render secret configuration; do not assume the live site is gated
-  until the owner verifies missing/wrong codes are rejected.
 - Visitors selecting the same demo customer share that customer's saved sandbox data.
 - Ordinary escalation case management is not implemented. Approval polling is bounded;
   reopen a conversation to recheck after polling stops.
@@ -140,8 +201,10 @@ PostgreSQL · Alembic · Docker · HTML/CSS/JavaScript · pytest · Ruff
 
 ## Synthetic walkthrough recording
 
-A 75-second 1440x900 walkthrough is generated locally under `demo/` (intentionally
-excluded from Git). It uses FakeLLM and disposable SQLite, never the hosted database.
+A **75-second, 1440x900 synthetic walkthrough** was recorded with Playwright,
+mocked models (FakeLLM) and disposable SQLite data, never the hosted database.
+The video exists locally under `demo/` and is intentionally excluded from Git;
+no public video link is available.
 With development dependencies, local Playwright and Microsoft Edge available:
 
 ```sh
