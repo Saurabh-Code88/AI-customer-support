@@ -221,10 +221,4 @@ Python 3.12 · FastAPI · LangGraph/LangChain · Gemini · Groq · SQLAlchemy ·
 PostgreSQL · Alembic · Docker · HTML/CSS/JavaScript · pytest · Ruff
 
 
-## AI-assisted development
 
-Northstar was developed using an AI-assisted engineering workflow with **Cursor and
-OpenAI Codex**. These tools assisted with implementation, debugging, refactoring,
-testing and documentation. Project requirements, architectural direction, design
-decisions, functional validation and deployment were guided and reviewed by the
-developer.
